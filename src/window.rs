@@ -34,9 +34,12 @@ use windows::Win32::UI::WindowsAndMessaging::WM_COMMAND;
 use crate::commands::{self, SearchResult};
 use crate::index::{self, AppEntry};
 use crate::tray;
+use crate::updater;
 
 const HOTKEY_ID: i32 = 1;
 const CARET_TIMER_ID: usize = 1;
+const UPDATE_STARTUP_TIMER_ID: usize = 2;
+const UPDATE_PERIODIC_TIMER_ID: usize = 3;
 const WM_INDEX_READY: u32 = WM_APP + 2;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
@@ -703,6 +706,8 @@ unsafe extern "system" fn wnd_proc(
         }
         tray::add_tray_icon(hwnd);
         spawn_reindex(hwnd, apps);
+        let _ = SetTimer(hwnd, UPDATE_STARTUP_TIMER_ID, 10_000, None);
+        let _ = SetTimer(hwnd, UPDATE_PERIODIC_TIMER_ID, 21_600_000, None);
         return LRESULT(0);
     }
 
@@ -738,6 +743,11 @@ unsafe extern "system" fn wnd_proc(
             if wparam.0 == CARET_TIMER_ID && state.visible {
                 state.caret_on = !state.caret_on;
                 let _ = InvalidateRect(hwnd, None, false);
+            } else if wparam.0 == UPDATE_STARTUP_TIMER_ID {
+                let _ = KillTimer(hwnd, UPDATE_STARTUP_TIMER_ID);
+                updater::spawn_update_check(false);
+            } else if wparam.0 == UPDATE_PERIODIC_TIMER_ID {
+                updater::spawn_update_check(false);
             }
             LRESULT(0)
         }
@@ -882,6 +892,7 @@ unsafe extern "system" fn wnd_proc(
                 tray::ID_MENU_OPEN => show_launcher(hwnd, state),
                 tray::ID_MENU_REINDEX => spawn_reindex(hwnd, Arc::clone(&state.apps)),
                 tray::ID_MENU_FOLDERS => index::open_custom_folders_file(),
+                tray::ID_MENU_UPDATE => updater::spawn_update_check(true),
                 tray::ID_MENU_AUTOSTART => {
                     tray::toggle_autostart();
                 }
@@ -895,6 +906,8 @@ unsafe extern "system" fn wnd_proc(
 
         WM_DESTROY => {
             let _ = KillTimer(hwnd, CARET_TIMER_ID);
+            let _ = KillTimer(hwnd, UPDATE_STARTUP_TIMER_ID);
+            let _ = KillTimer(hwnd, UPDATE_PERIODIC_TIMER_ID);
             let _ = UnregisterHotKey(hwnd, HOTKEY_ID);
             tray::remove_tray_icon(hwnd);
             state.fonts.destroy();

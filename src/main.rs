@@ -7,6 +7,7 @@ mod fuzzy;
 mod index;
 mod install;
 mod tray;
+mod updater;
 mod window;
 
 use install::CliAction;
@@ -19,8 +20,12 @@ use windows::Win32::UI::HiDpi::{
 
 fn main() {
     match install::parse_args(std::env::args().skip(1)) {
-        CliAction::Install { quiet, launch } => {
-            if let Err(err) = install::install(quiet, launch) {
+        CliAction::Install {
+            quiet,
+            launch,
+            autostart,
+        } => {
+            if let Err(err) = install::install(quiet, launch, autostart) {
                 if !quiet {
                     install::show_message("Carrio Install Error", &err, true);
                 }

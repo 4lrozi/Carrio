@@ -54,20 +54,27 @@ Type the exact command or prefix with `>` (type `>` alone to list non-destructiv
 - **URLs:** `https://rust-lang.org`, `github.com` → opens in default browser
 - **Web search:** `g <query>` or fallback **Search Google for "..."** at the bottom of any query
 
-## Install & Auto-Start on Windows Login
+## Install, Auto-Start & Auto-Update
 
-Run **`install.bat`** (or `carrio.exe --install`) — no Administrator privileges required:
+### Option A: Windows GUI Installer (`CarrioSetup.exe`)
+Download or build **`CarrioSetup.exe`** (native single-file Windows installer, no Administrator privileges required):
 - Installs `carrio.exe` to `%LOCALAPPDATA%\Programs\Carrio\carrio.exe`
 - Adds a **Carrio** shortcut to your Start Menu
-- Enables **Start with Windows** (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run\Carrio`)
+- Registers **Start with Windows** (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run\Carrio`, optional checkbox)
 - Registers **Carrio** in **Windows Settings → Apps → Installed apps**
-- Launches Carrio right away
+- Launches Carrio right away (optional checkbox)
 
-Optional CLI flags: `--quiet` / `-q` (no confirmation popup), `--no-launch` (install without starting immediately).
+### Option B: Direct CLI (`carrio.exe`)
+- `carrio.exe --install` (or `--update`) with optional `--quiet` / `-q`, `--no-launch`, `--no-autostart`
+- `carrio.exe --uninstall`
 
-### Updating an Existing Installation
-- **From source (`D:\Carrio`):** Run **`install.bat`** — it rebuilds `target\release\carrio.exe`, closes the running instance gracefully, replaces `%LOCALAPPDATA%\Programs\Carrio\carrio.exe` (keeping your `folders.txt`), refreshes the Start Menu shortcut/icon, and relaunches Carrio.
-- **From a standalone binary:** Run `carrio.exe --update` (or `carrio.exe --install`).
+### Automatic Updates (GitHub Releases)
+Carrio checks `https://api.github.com/repos/4lrozi/Carrio/releases/latest` using Windows native WinHTTP (`winhttp.dll`) 10 seconds after launch and every 6 hours, or anytime via **Check for Updates** in the system tray menu:
+- When a newer version is published on GitHub Releases with a `carrio.exe` asset, Carrio prompts you to update.
+- Confirming downloads the new `carrio.exe`, closes the running instance gracefully, replaces it in `%LOCALAPPDATA%\Programs\Carrio\` (preserving `folders.txt` and caches), and relaunches automatically.
+
+### Building from Source
+Run `powershell -ExecutionPolicy Bypass -File .\scripts\build-release.ps1` to compile both `dist\carrio.exe` and `dist\CarrioSetup.exe`.
 
 ## System Tray & Uninstall
 
@@ -75,11 +82,12 @@ Right-click the tray icon for:
 - **Open (`Alt + Space`)**
 - **Re-index Apps & Files**
 - **Custom Folders (`folders.txt`)**
+- **Check for Updates**
 - **Start with Windows** — toggles `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\Carrio` (no admin required)
 - **Exit**
 
 ### Uninstall
-Use **Windows Settings → Apps → Carrio → Uninstall**, run **`uninstall.bat`**, or run:
+Use **Windows Settings → Apps → Carrio → Uninstall**, run **`CarrioSetup.exe`** and click **Uninstall**, or run:
 ```text
 carrio.exe --uninstall
 ```

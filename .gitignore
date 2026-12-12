@@ -1,4 +1,6 @@
 /target/
+/installer/target/
+/dist/
 *.tsv
 *.tmp
 folders.txt

@@ -22,6 +22,7 @@ pub const ID_MENU_REINDEX: usize = 1002;
 pub const ID_MENU_AUTOSTART: usize = 1003;
 pub const ID_MENU_EXIT: usize = 1004;
 pub const ID_MENU_FOLDERS: usize = 1005;
+pub const ID_MENU_UPDATE: usize = 1006;
 
 const TRAY_ICON_ID: u32 = 1;
 const RUN_SUBKEY: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
@@ -102,6 +103,7 @@ pub fn show_context_menu(hwnd: HWND) {
             ID_MENU_FOLDERS,
             w!("Custom Folders (folders.txt)"),
         );
+        let _ = AppendMenuW(hmenu, MF_STRING, ID_MENU_UPDATE, w!("Check for Updates"));
 
         let autostart_flag = if is_autostart_enabled() {
             MF_STRING | MF_CHECKED

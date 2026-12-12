@@ -27,8 +27,14 @@ const UNINSTALL_SUBKEY: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\
 #[derive(Debug, Clone, PartialEq)]
 pub enum CliAction {
     Run,
-    Install { quiet: bool, launch: bool },
-    Uninstall { quiet: bool },
+    Install {
+        quiet: bool,
+        launch: bool,
+        autostart: bool,
+    },
+    Uninstall {
+        quiet: bool,
+    },
 }
 
 pub fn parse_args<I, S>(args: I) -> CliAction
@@ -39,6 +45,7 @@ where
     let mut mode: Option<bool> = None; // Some(true) = install, Some(false) = uninstall
     let mut quiet = false;
     let mut launch = true;
+    let mut autostart = true;
 
     for raw in args {
         let arg = raw.as_ref().trim().to_ascii_lowercase();
@@ -47,12 +54,17 @@ where
             "--uninstall" | "/uninstall" => mode = Some(false),
             "--quiet" | "-q" | "/q" => quiet = true,
             "--no-launch" => launch = false,
+            "--no-autostart" => autostart = false,
             _ => {}
         }
     }
 
     match mode {
-        Some(true) => CliAction::Install { quiet, launch },
+        Some(true) => CliAction::Install {
+            quiet,
+            launch,
+            autostart,
+        },
         Some(false) => CliAction::Uninstall { quiet },
         None => CliAction::Run,
     }
@@ -253,7 +265,7 @@ fn create_shortcut(lnk_path: &Path, target_exe: &Path, workdir: &Path) -> Result
     }
 }
 
-pub fn install(quiet: bool, launch: bool) -> Result<(), String> {
+pub fn install(quiet: bool, launch: bool, autostart: bool) -> Result<(), String> {
     let dir = install_dir()?;
     let target_exe = dir.join("carrio.exe");
     let lnk_path = start_menu_shortcut_path()?;
@@ -285,7 +297,11 @@ pub fn install(quiet: bool, launch: bool) -> Result<(), String> {
     }
 
     create_shortcut(&lnk_path, &target_exe, &dir)?;
-    set_startup_entry(&target_exe)?;
+    if autostart {
+        set_startup_entry(&target_exe)?;
+    } else {
+        remove_startup_entry();
+    }
     set_uninstall_entry(&dir, &target_exe)?;
     unsafe {
         SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None);
@@ -360,14 +376,16 @@ mod tests {
             parse_args(["--install"]),
             CliAction::Install {
                 quiet: false,
-                launch: true
+                launch: true,
+                autostart: true,
             }
         );
         assert_eq!(
-            parse_args(["/INSTALL", "--quiet", "--no-launch"]),
+            parse_args(["/INSTALL", "--quiet", "--no-launch", "--no-autostart"]),
             CliAction::Install {
                 quiet: true,
-                launch: false
+                launch: false,
+                autostart: false,
             }
         );
         assert_eq!(
@@ -378,7 +396,8 @@ mod tests {
             parse_args(["--update", "-q"]),
             CliAction::Install {
                 quiet: true,
-                launch: true
+                launch: true,
+                autostart: true,
             }
         );
         assert_eq!(parse_args(["--unknown"]), CliAction::Run);
