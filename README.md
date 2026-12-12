@@ -65,6 +65,10 @@ Run **`install.bat`** (or `carrio.exe --install`) — no Administrator privilege
 
 Optional CLI flags: `--quiet` / `-q` (no confirmation popup), `--no-launch` (install without starting immediately).
 
+### Updating an Existing Installation
+- **From source (`D:\Carrio`):** Run **`install.bat`** — it rebuilds `target\release\carrio.exe`, closes the running instance gracefully, replaces `%LOCALAPPDATA%\Programs\Carrio\carrio.exe` (keeping your `folders.txt`), refreshes the Start Menu shortcut/icon, and relaunches Carrio.
+- **From a standalone binary:** Run `carrio.exe --update` (or `carrio.exe --install`).
+
 ## System Tray & Uninstall
 
 Right-click the tray icon for:

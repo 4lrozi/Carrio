@@ -10,7 +10,9 @@ use windows::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegDeleteValueW, RegOpenKeyExW, RegSetValueExW,
     HKEY, HKEY_CURRENT_USER, KEY_WRITE, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ,
 };
-use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+use windows::Win32::UI::Shell::{
+    IShellLinkW, SHChangeNotify, ShellLink, SHCNE_ASSOCCHANGED, SHCNF_IDLIST,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowW, MessageBoxW, PostMessageW, MB_ICONERROR, MB_ICONINFORMATION, MB_OK, SW_HIDE,
     WM_CLOSE,
@@ -41,7 +43,7 @@ where
     for raw in args {
         let arg = raw.as_ref().trim().to_ascii_lowercase();
         match arg.as_str() {
-            "--install" | "/install" => mode = Some(true),
+            "--install" | "/install" | "--update" | "/update" => mode = Some(true),
             "--uninstall" | "/uninstall" => mode = Some(false),
             "--quiet" | "-q" | "/q" => quiet = true,
             "--no-launch" => launch = false,
@@ -285,6 +287,9 @@ pub fn install(quiet: bool, launch: bool) -> Result<(), String> {
     create_shortcut(&lnk_path, &target_exe, &dir)?;
     set_startup_entry(&target_exe)?;
     set_uninstall_entry(&dir, &target_exe)?;
+    unsafe {
+        SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None);
+    }
 
     if launch {
         let _ = index::launch_path(&target_exe.to_string_lossy());
@@ -368,6 +373,13 @@ mod tests {
         assert_eq!(
             parse_args(["/UnInStAlL", "-q"]),
             CliAction::Uninstall { quiet: true }
+        );
+        assert_eq!(
+            parse_args(["--update", "-q"]),
+            CliAction::Install {
+                quiet: true,
+                launch: true
+            }
         );
         assert_eq!(parse_args(["--unknown"]), CliAction::Run);
     }

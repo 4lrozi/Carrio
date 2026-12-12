@@ -205,6 +205,8 @@ pub fn run() {
             style: CS_HREDRAW | CS_VREDRAW | CS_DROPSHADOW,
             lpfnWndProc: Some(wnd_proc),
             hInstance: hinstance,
+            hIcon: tray::load_app_icon(false),
+            hIconSm: tray::load_app_icon(true),
             hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
             lpszClassName: class_name,
             ..Default::default()
