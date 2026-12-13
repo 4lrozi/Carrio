@@ -7,6 +7,7 @@ mod fuzzy;
 mod icons;
 mod index;
 mod install;
+mod setup_core;
 mod tray;
 mod updater;
 mod window;

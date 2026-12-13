@@ -1,4 +1,5 @@
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 
 use windows::core::w;
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
@@ -9,8 +10,8 @@ use windows::Win32::Graphics::Gdi::{
     MonitorFromPoint, MoveToEx, RoundRect, SelectObject, SetBkMode, SetTextColor, SetWindowRgn,
     CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DT_CENTER,
     DT_END_ELLIPSIS, DT_LEFT, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, FF_SWISS, FW_BOLD, FW_NORMAL,
-    FW_SEMIBOLD, HFONT, MONITORINFO, MONITOR_DEFAULTTONEAREST, NULL_BRUSH, OUT_DEFAULT_PRECIS,
-    PAINTSTRUCT, PS_SOLID, SRCCOPY, TRANSPARENT,
+    FW_SEMIBOLD, HBITMAP, HDC, HFONT, HGDIOBJ, MONITORINFO, MONITOR_DEFAULTTONEAREST, NULL_BRUSH,
+    OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, SRCCOPY, TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
@@ -22,18 +23,20 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetCursorPos,
     GetMessageW, GetWindowLongPtrW, KillTimer, LoadCursorW, PostMessageW, PostQuitMessage,
-    RegisterClassExW, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-    TranslateMessage, CS_DROPSHADOW, CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, HWND_TOPMOST,
-    IDC_ARROW, MSG, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, WA_INACTIVE, WM_ACTIVATE,
-    WM_APP, WM_CHAR, WM_CREATE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_HOTKEY, WM_KEYDOWN,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCDESTROY, WM_PAINT,
-    WM_RBUTTONUP, WM_TIMER, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WNDCLASSEXW,
+    RegisterClassExW, RegisterWindowMessageW, SetForegroundWindow, SetTimer, SetWindowLongPtrW,
+    SetWindowPos, ShowWindow, TranslateMessage, CS_DROPSHADOW, CS_HREDRAW, CS_VREDRAW,
+    GWLP_USERDATA, HWND_TOPMOST, IDC_ARROW, MSG, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW,
+    WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CHAR, WM_COMMAND, WM_CREATE, WM_DESTROY, WM_DPICHANGED,
+    WM_ERASEBKGND, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_NCDESTROY, WM_PAINT, WM_RBUTTONUP, WM_TIMER, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    WNDCLASSEXW,
 };
-use windows::Win32::UI::WindowsAndMessaging::WM_COMMAND;
 
+use crate::calc;
+use crate::clipboard;
 use crate::commands::{self, SearchResult};
 use crate::icons::{self, IconCache};
-use crate::index::{self, AppEntry};
+use crate::index::{self, AppEntry, FileMatch};
 use crate::tray;
 use crate::updater;
 
@@ -43,7 +46,11 @@ const UPDATE_STARTUP_TIMER_ID: usize = 2;
 const UPDATE_PERIODIC_TIMER_ID: usize = 3;
 const WM_INDEX_READY: u32 = WM_APP + 2;
 const WM_ICON_READY: u32 = WM_APP + 3;
+const WM_FILES_READY: u32 = WM_APP + 4;
 const WM_MOUSELEAVE: u32 = 0x02A3;
+const MAX_QUERY_CHARS: usize = 512;
+
+static REINDEXING: AtomicBool = AtomicBool::new(false);
 
 const BASE_WIDTH: i32 = 640;
 const BASE_SEARCH_H: i32 = 58;
@@ -129,8 +136,185 @@ unsafe fn create_segoe_font(height: i32, weight: i32) -> HFONT {
     )
 }
 
+struct BackBuffer {
+    dc: HDC,
+    bmp: HBITMAP,
+    old_bmp: HGDIOBJ,
+    w: i32,
+    h: i32,
+}
+
+impl BackBuffer {
+    fn empty() -> Self {
+        Self {
+            dc: HDC::default(),
+            bmp: HBITMAP::default(),
+            old_bmp: HGDIOBJ::default(),
+            w: 0,
+            h: 0,
+        }
+    }
+
+    unsafe fn ensure(&mut self, screen_dc: HDC, w: i32, h: i32) -> HDC {
+        if !self.dc.0.is_null() && self.w == w && self.h == h {
+            return self.dc;
+        }
+        self.destroy();
+        let dc = CreateCompatibleDC(screen_dc);
+        let bmp = CreateCompatibleBitmap(screen_dc, w, h);
+        let old_bmp = SelectObject(dc, bmp);
+        self.dc = dc;
+        self.bmp = bmp;
+        self.old_bmp = old_bmp;
+        self.w = w;
+        self.h = h;
+        self.dc
+    }
+
+    unsafe fn destroy(&mut self) {
+        if !self.dc.0.is_null() {
+            if !self.old_bmp.0.is_null() {
+                SelectObject(self.dc, self.old_bmp);
+                self.old_bmp = HGDIOBJ::default();
+            }
+            if !self.bmp.0.is_null() {
+                let _ = DeleteObject(self.bmp);
+                self.bmp = HBITMAP::default();
+            }
+            let _ = DeleteDC(self.dc);
+            self.dc = HDC::default();
+        }
+        self.w = 0;
+        self.h = 0;
+    }
+}
+
+impl Drop for BackBuffer {
+    fn drop(&mut self) {
+        unsafe {
+            self.destroy();
+        }
+    }
+}
+
+struct FileSearchShared {
+    pending: Option<(u64, String)>,
+    latest: Option<(u64, Vec<FileMatch>)>,
+    shutting_down: bool,
+}
+
+struct FileSearchWorker {
+    shared: Arc<(Mutex<FileSearchShared>, Condvar)>,
+}
+
+impl FileSearchWorker {
+    fn new(hwnd: HWND) -> Self {
+        let shared = Arc::new((
+            Mutex::new(FileSearchShared {
+                pending: None,
+                latest: None,
+                shutting_down: false,
+            }),
+            Condvar::new(),
+        ));
+        let bg = Arc::clone(&shared);
+        let hwnd_raw = hwnd.0 as usize;
+
+        std::thread::spawn(move || {
+            let (lock, cvar) = &*bg;
+            loop {
+                let job = {
+                    let Ok(mut g) = lock.lock() else {
+                        break;
+                    };
+                    while g.pending.is_none() && !g.shutting_down {
+                        let Ok(next_g) = cvar.wait(g) else {
+                            return;
+                        };
+                        g = next_g;
+                    }
+                    if g.shutting_down {
+                        break;
+                    }
+                    g.pending.take()
+                };
+                let Some((gen, query)) = job else {
+                    continue;
+                };
+                let matches = index::search_files_index(&query, 12);
+                let should_notify = {
+                    let Ok(mut g) = lock.lock() else {
+                        break;
+                    };
+                    if g.shutting_down {
+                        false
+                    } else {
+                        g.latest = Some((gen, matches));
+                        true
+                    }
+                };
+                if should_notify {
+                    let target = HWND(hwnd_raw as *mut core::ffi::c_void);
+                    unsafe {
+                        let _ = PostMessageW(target, WM_FILES_READY, WPARAM(0), LPARAM(0));
+                    }
+                }
+            }
+        });
+
+        Self { shared }
+    }
+
+    fn submit(&self, gen: u64, query: String) {
+        let (lock, cvar) = &*self.shared;
+        if let Ok(mut g) = lock.lock() {
+            if !g.shutting_down {
+                g.pending = Some((gen, query));
+                cvar.notify_one();
+            }
+        }
+    }
+
+    fn take_latest(&self) -> Option<(u64, Vec<FileMatch>)> {
+        let Ok(mut g) = self.shared.0.lock() else {
+            return None;
+        };
+        g.latest.take()
+    }
+
+    fn shutdown(&self) {
+        let (lock, cvar) = &*self.shared;
+        if let Ok(mut g) = lock.lock() {
+            g.shutting_down = true;
+            g.pending = None;
+            g.latest = None;
+            cvar.notify_all();
+        }
+    }
+}
+
+fn file_query_for(trimmed: &str) -> Option<&str> {
+    if trimmed.len() > 2 && trimmed[..2].eq_ignore_ascii_case("f ") {
+        let q = trimmed[2..].trim();
+        if q.len() >= 2 {
+            Some(q)
+        } else {
+            None
+        }
+    } else if !trimmed.starts_with('>')
+        && !trimmed.to_ascii_lowercase().starts_with("g ")
+        && trimmed.len() >= 2
+        && calc::evaluate(trimmed).is_none()
+    {
+        Some(trimmed)
+    } else {
+        None
+    }
+}
+
 struct AppState {
     query: String,
+    select_all: bool,
     results: Vec<SearchResult>,
     selected: usize,
     hovered: Option<usize>,
@@ -139,8 +323,12 @@ struct AppState {
     tracking_mouse: bool,
     dpi: u32,
     fonts: CachedFonts,
-    apps: Arc<Mutex<Vec<AppEntry>>>,
+    backbuffer: BackBuffer,
+    apps: Arc<Mutex<Arc<Vec<AppEntry>>>>,
     icons: IconCache,
+    file_search: FileSearchWorker,
+    search_gen: u64,
+    taskbar_created_msg: u32,
 }
 
 impl AppState {
@@ -161,28 +349,20 @@ impl AppState {
     }
 
     fn refresh_results(&mut self) {
-        let apps = self.apps.lock().map(|g| g.clone()).unwrap_or_default();
-        let trimmed = self.query.trim();
-        let file_q = if trimmed.len() > 2 && trimmed[..2].eq_ignore_ascii_case("f ") {
-            trimmed[2..].trim()
-        } else if !trimmed.starts_with('>')
-            && !trimmed.to_ascii_lowercase().starts_with("g ")
-            && trimmed.len() >= 2
-        {
-            trimmed
-        } else {
-            ""
-        };
-        let files = if file_q.is_empty() {
-            Vec::new()
-        } else {
-            index::search_files_index(file_q, 12)
-        };
-        self.results = commands::build_results_with_files(&self.query, &apps, &files);
+        self.search_gen = self.search_gen.wrapping_add(1);
+        let apps = self
+            .apps
+            .lock()
+            .map(|g| Arc::clone(&g))
+            .unwrap_or_else(|_| Arc::new(Vec::new()));
+        self.results = commands::build_results_with_files(&self.query, &apps, &[]);
         self.selected = 0;
         self.hovered = None;
         self.icons
             .prefetch_for_results(&self.results, self.scale(32).max(32));
+        if let Some(fq) = file_query_for(self.query.trim()) {
+            self.file_search.submit(self.search_gen, fq.to_string());
+        }
     }
 
     fn row_at_y(&self, y: i32) -> Option<usize> {
@@ -251,13 +431,19 @@ pub fn run() {
     }
 }
 
-fn spawn_reindex(hwnd: HWND, apps: Arc<Mutex<Vec<AppEntry>>>) {
+fn spawn_reindex(hwnd: HWND, apps: Arc<Mutex<Arc<Vec<AppEntry>>>>) {
+    if REINDEXING
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return;
+    }
     let hwnd_raw = hwnd.0 as usize;
     std::thread::spawn(move || {
         let scanned = index::scan_all_apps();
         index::save_apps_cache(&scanned);
         if let Ok(mut guard) = apps.lock() {
-            *guard = scanned;
+            *guard = Arc::new(scanned);
         }
         let target = HWND(hwnd_raw as *mut core::ffi::c_void);
         unsafe {
@@ -265,6 +451,7 @@ fn spawn_reindex(hwnd: HWND, apps: Arc<Mutex<Vec<AppEntry>>>) {
         }
 
         let _ = index::build_files_index();
+        REINDEXING.store(false, Ordering::SeqCst);
         index::trim_working_set();
         unsafe {
             let _ = PostMessageW(target, WM_INDEX_READY, WPARAM(0), LPARAM(0));
@@ -327,6 +514,7 @@ fn update_window_geometry(hwnd: HWND, state: &mut AppState, reposition: bool) {
 
 fn show_launcher(hwnd: HWND, state: &mut AppState) {
     state.query.clear();
+    state.select_all = false;
     state.results.clear();
     state.selected = 0;
     state.hovered = None;
@@ -339,6 +527,8 @@ fn show_launcher(hwnd: HWND, state: &mut AppState) {
             state.dpi = new_dpi;
             state.fonts.destroy();
             state.fonts = CachedFonts::create(new_dpi);
+            state.backbuffer.destroy();
+            state.icons.clear_cache();
         }
         update_window_geometry(hwnd, state, true);
         let _ = ShowWindow(hwnd, SW_SHOW);
@@ -354,11 +544,14 @@ fn hide_launcher(hwnd: HWND, state: &mut AppState) {
     }
     state.visible = false;
     state.hovered = None;
+    state.select_all = false;
     state.query.clear();
     state.results.clear();
+    state.search_gen = state.search_gen.wrapping_add(1);
     unsafe {
         let _ = KillTimer(hwnd, CARET_TIMER_ID);
         let _ = ShowWindow(hwnd, SW_HIDE);
+        state.backbuffer.destroy();
     }
     index::trim_working_set();
 }
@@ -391,7 +584,7 @@ fn delete_last_word(s: &mut String) {
     }
 }
 
-fn paint_window(hwnd: HWND, state: &AppState) {
+fn paint_window(hwnd: HWND, state: &mut AppState) {
     unsafe {
         let mut ps = PAINTSTRUCT::default();
         let hdc = BeginPaint(hwnd, &mut ps);
@@ -408,9 +601,7 @@ fn paint_window(hwnd: HWND, state: &AppState) {
             return;
         }
 
-        let mem_dc = CreateCompatibleDC(hdc);
-        let mem_bmp = CreateCompatibleBitmap(hdc, w, h);
-        let old_bmp = SelectObject(mem_dc, mem_bmp);
+        let mem_dc = state.backbuffer.ensure(hdc, w, h);
 
         // Background
         let bg_brush = CreateSolidBrush(COL_BG);
@@ -477,8 +668,22 @@ fn paint_window(hwnd: HWND, state: &AppState) {
                 DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
             );
         } else {
-            SetTextColor(mem_dc, COL_TEXT_PRIMARY);
             let mut q_u16: Vec<u16> = state.query.encode_utf16().collect();
+            if state.select_all {
+                let mut sz = SIZE::default();
+                let _ = GetTextExtentPoint32W(mem_dc, &q_u16, &mut sz);
+                let sel_pad_y = state.scale(13);
+                let sel_rc = RECT {
+                    left: text_left - state.scale(2),
+                    top: sel_pad_y,
+                    right: (text_left + sz.cx + state.scale(4)).min(text_right),
+                    bottom: search_h - sel_pad_y,
+                };
+                let sel_brush = CreateSolidBrush(COL_BADGE_SEL_BG);
+                FillRect(mem_dc, &sel_rc, sel_brush);
+                let _ = DeleteObject(sel_brush);
+            }
+            SetTextColor(mem_dc, COL_TEXT_PRIMARY);
             let mut tr = RECT {
                 left: text_left,
                 top: 0,
@@ -678,9 +883,6 @@ fn paint_window(hwnd: HWND, state: &AppState) {
 
         SelectObject(mem_dc, old_font);
         let _ = BitBlt(hdc, 0, 0, w, h, mem_dc, 0, 0, SRCCOPY);
-        SelectObject(mem_dc, old_bmp);
-        let _ = DeleteObject(mem_bmp);
-        let _ = DeleteDC(mem_dc);
         let _ = EndPaint(hwnd, &mut ps);
     }
 }
@@ -696,9 +898,11 @@ unsafe extern "system" fn wnd_proc(
             let d = GetDpiForWindow(hwnd);
             if d == 0 { 96 } else { d }
         };
-        let apps = Arc::new(Mutex::new(index::load_apps_cache()));
+        let apps = Arc::new(Mutex::new(Arc::new(index::load_apps_cache())));
+        let taskbar_created_msg = RegisterWindowMessageW(w!("TaskbarCreated"));
         let state = Box::new(AppState {
             query: String::new(),
+            select_all: false,
             results: Vec::new(),
             selected: 0,
             hovered: None,
@@ -707,8 +911,12 @@ unsafe extern "system" fn wnd_proc(
             tracking_mouse: false,
             dpi,
             fonts: CachedFonts::create(dpi),
+            backbuffer: BackBuffer::empty(),
             apps: Arc::clone(&apps),
             icons: IconCache::new(hwnd, WM_ICON_READY),
+            file_search: FileSearchWorker::new(hwnd),
+            search_gen: 0,
+            taskbar_created_msg,
         });
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(state) as isize);
 
@@ -727,6 +935,11 @@ unsafe extern "system" fn wnd_proc(
         return DefWindowProcW(hwnd, msg, wparam, lparam);
     }
     let state = &mut *ptr;
+
+    if state.taskbar_created_msg != 0 && msg == state.taskbar_created_msg {
+        tray::add_tray_icon(hwnd);
+        return LRESULT(0);
+    }
 
     match msg {
         WM_ERASEBKGND => LRESULT(1),
@@ -769,7 +982,12 @@ unsafe extern "system" fn wnd_proc(
                 state.dpi = new_dpi;
                 state.fonts.destroy();
                 state.fonts = CachedFonts::create(new_dpi);
+                state.backbuffer.destroy();
+                state.icons.clear_cache();
                 if state.visible {
+                    state
+                        .icons
+                        .prefetch_for_results(&state.results, state.scale(32).max(32));
                     update_window_geometry(hwnd, state, false);
                     let _ = InvalidateRect(hwnd, None, false);
                 }
@@ -786,6 +1004,27 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
 
+        WM_FILES_READY => {
+            if let Some((gen, files)) = state.file_search.take_latest() {
+                if state.visible && gen == state.search_gen {
+                    let apps = state
+                        .apps
+                        .lock()
+                        .map(|g| Arc::clone(&g))
+                        .unwrap_or_else(|_| Arc::new(Vec::new()));
+                    state.results = commands::build_results_with_files(&state.query, &apps, &files);
+                    state.selected = 0;
+                    state.hovered = None;
+                    state
+                        .icons
+                        .prefetch_for_results(&state.results, state.scale(32).max(32));
+                    update_window_geometry(hwnd, state, false);
+                    let _ = InvalidateRect(hwnd, None, false);
+                }
+            }
+            LRESULT(0)
+        }
+
         WM_ICON_READY => {
             if state.visible {
                 let _ = InvalidateRect(hwnd, None, false);
@@ -795,6 +1034,7 @@ unsafe extern "system" fn wnd_proc(
 
         WM_KEYDOWN => {
             let vk = wparam.0 as u16;
+            let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
             if vk == VK_ESCAPE.0 {
                 hide_launcher(hwnd, state);
                 return LRESULT(0);
@@ -817,8 +1057,36 @@ unsafe extern "system" fn wnd_proc(
             } else if vk == VK_RETURN.0 {
                 execute_selected(hwnd, state, state.selected);
                 return LRESULT(0);
-            } else if vk == VK_BACK.0 && (GetKeyState(VK_CONTROL.0 as i32) < 0) {
-                delete_last_word(&mut state.query);
+            } else if ctrl && vk == b'A' as u16 {
+                if !state.query.is_empty() {
+                    state.select_all = true;
+                    state.caret_on = true;
+                    let _ = InvalidateRect(hwnd, None, false);
+                }
+                return LRESULT(0);
+            } else if ctrl && vk == b'V' as u16 {
+                if let Some(pasted) = clipboard::read_text() {
+                    if state.select_all {
+                        state.query.clear();
+                        state.select_all = false;
+                    }
+                    let remaining = MAX_QUERY_CHARS.saturating_sub(state.query.chars().count());
+                    if remaining > 0 {
+                        state.query.extend(pasted.chars().take(remaining));
+                    }
+                    state.caret_on = true;
+                    state.refresh_results();
+                    update_window_geometry(hwnd, state, false);
+                    let _ = InvalidateRect(hwnd, None, false);
+                }
+                return LRESULT(0);
+            } else if vk == VK_BACK.0 && ctrl {
+                if state.select_all {
+                    state.query.clear();
+                    state.select_all = false;
+                } else {
+                    delete_last_word(&mut state.query);
+                }
                 state.caret_on = true;
                 state.refresh_results();
                 update_window_geometry(hwnd, state, false);
@@ -832,18 +1100,32 @@ unsafe extern "system" fn wnd_proc(
             let ch_code = wparam.0 as u32;
             let mut changed = false;
             if ch_code == 0x08 {
-                if state.query.pop().is_some() {
+                if state.select_all {
+                    state.query.clear();
+                    state.select_all = false;
+                    changed = true;
+                } else if state.query.pop().is_some() {
                     changed = true;
                 }
             } else if ch_code == 0x7F {
-                if !state.query.is_empty() {
+                if state.select_all {
+                    state.query.clear();
+                    state.select_all = false;
+                    changed = true;
+                } else if !state.query.is_empty() {
                     delete_last_word(&mut state.query);
                     changed = true;
                 }
             } else if ch_code >= 0x20 {
                 if let Some(ch) = char::from_u32(ch_code) {
-                    state.query.push(ch);
-                    changed = true;
+                    if state.select_all {
+                        state.query.clear();
+                        state.select_all = false;
+                    }
+                    if state.query.chars().count() < MAX_QUERY_CHARS {
+                        state.query.push(ch);
+                        changed = true;
+                    }
                 }
             }
 
@@ -928,7 +1210,9 @@ unsafe extern "system" fn wnd_proc(
             let _ = KillTimer(hwnd, UPDATE_PERIODIC_TIMER_ID);
             let _ = UnregisterHotKey(hwnd, HOTKEY_ID);
             tray::remove_tray_icon(hwnd);
+            state.file_search.shutdown();
             state.icons.shutdown();
+            state.backbuffer.destroy();
             state.fonts.destroy();
             PostQuitMessage(0);
             LRESULT(0)

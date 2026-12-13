@@ -10,7 +10,7 @@ use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
 
 use crate::calc;
 use crate::clipboard;
-use crate::fuzzy;
+use crate::fuzzy::{self, PreparedQuery};
 use crate::index::{self, AppEntry, FileMatch};
 
 const MAX_RESULTS: usize = 8;
@@ -266,9 +266,11 @@ pub fn build_results_with_files(
     }
 
     let mut has_explicit_search = false;
+    let mut is_calc_match = false;
 
     // 1. Live Calculator / Unit Converter
     if let Some(c) = calc::evaluate(trimmed) {
+        is_calc_match = true;
         let badge = if c.subtitle.starts_with("Unit") {
             "UNIT"
         } else {
@@ -328,48 +330,52 @@ pub fn build_results_with_files(
     // 6. Fuzzy App / Game Matches
     let mut emitted_paths: HashSet<String> = HashSet::new();
     if !trimmed.starts_with('>') {
-        let mut app_matches: Vec<(i32, &AppEntry)> = apps
-            .iter()
-            .filter_map(|app| fuzzy::score(trimmed, &app.name).map(|s| (s, app)))
-            .collect();
-        app_matches.sort_by(|a, b| {
-            b.0.cmp(&a.0)
-                .then_with(|| a.1.name.to_lowercase().cmp(&b.1.name.to_lowercase()))
-        });
-
-        let app_cap = if files.is_empty() {
-            non_fallback_limit
-        } else {
-            5.min(non_fallback_limit)
-        };
-        for (_, app) in app_matches {
-            if results.len() >= app_cap {
-                break;
-            }
-            let badge = match app.kind {
-                "Steam Game" => "GAME",
-                "Windows App" => "UWP",
-                "Executable" => "EXE",
-                _ => "APP",
-            };
-            emitted_paths.insert(app.path.to_lowercase());
-            results.push(SearchResult {
-                title: app.name.clone(),
-                subtitle: app.kind.to_string(),
-                badge,
-                action: Action::LaunchPath(app.path.clone()),
+        if let Some(pq) = PreparedQuery::new(trimmed) {
+            let mut app_matches: Vec<(i32, &AppEntry)> = apps
+                .iter()
+                .filter_map(|app| pq.score(&app.name).map(|s| (s, app)))
+                .collect();
+            app_matches.sort_by(|a, b| {
+                b.0.cmp(&a.0)
+                    .then_with(|| fuzzy::cmp_ignore_case(&a.1.name, &b.1.name))
             });
+
+            let app_cap = if files.is_empty() || is_calc_match {
+                non_fallback_limit
+            } else {
+                5.min(non_fallback_limit)
+            };
+            for (_, app) in app_matches {
+                if results.len() >= app_cap {
+                    break;
+                }
+                let badge = match app.kind {
+                    "Steam Game" => "GAME",
+                    "Windows App" => "UWP",
+                    "Executable" => "EXE",
+                    _ => "APP",
+                };
+                emitted_paths.insert(app.path.to_lowercase());
+                results.push(SearchResult {
+                    title: app.name.clone(),
+                    subtitle: app.kind.to_string(),
+                    badge,
+                    action: Action::LaunchPath(app.path.clone()),
+                });
+            }
         }
 
-        // 7. File & Folder Matches (deduplicated against emitted app paths)
-        for f in files {
-            if results.len() >= non_fallback_limit {
-                break;
+        // 7. File & Folder Matches (suppressed for math/unit queries; use `f ` to force files)
+        if !is_calc_match {
+            for f in files {
+                if results.len() >= non_fallback_limit {
+                    break;
+                }
+                if emitted_paths.contains(&f.path.to_lowercase()) {
+                    continue;
+                }
+                push_file_result(&mut results, f);
             }
-            if emitted_paths.contains(&f.path.to_lowercase()) {
-                continue;
-            }
-            push_file_result(&mut results, f);
         }
     }
 
@@ -547,5 +553,9 @@ mod tests {
         assert_eq!(f_only[0].badge, "FILE");
         assert_eq!(f_only[1].badge, "DIR");
         assert_eq!(f_only.last().unwrap().badge, "WEB");
+
+        let calc_clean = build_results_with_files("2+2", &apps, &files);
+        assert_eq!(calc_clean[0].badge, "CALC");
+        assert!(!calc_clean.iter().any(|r| r.badge == "FILE"));
     }
 }

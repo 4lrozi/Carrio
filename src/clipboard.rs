@@ -1,12 +1,55 @@
 use std::ptr::copy_nonoverlapping;
 
-use windows::Win32::Foundation::{GlobalFree, HANDLE, HWND};
+use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND};
 use windows::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+    CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
 };
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 
 const CF_UNICODETEXT: u32 = 13;
+const MAX_PASTE_CHARS: usize = 512;
+
+pub fn sanitize_pasted_text(raw: &str) -> String {
+    let replaced: String = raw
+        .chars()
+        .map(|c| if matches!(c, '\r' | '\n' | '\t') { ' ' } else { c })
+        .collect();
+    replaced.trim().chars().take(MAX_PASTE_CHARS).collect()
+}
+
+pub fn read_text() -> Option<String> {
+    unsafe {
+        if OpenClipboard(HWND::default()).is_err() {
+            return None;
+        }
+        let result = (|| {
+            let handle = GetClipboardData(CF_UNICODETEXT).ok()?;
+            if handle.0.is_null() {
+                return None;
+            }
+            let hmem = HGLOBAL(handle.0);
+            let ptr = GlobalLock(hmem) as *const u16;
+            if ptr.is_null() {
+                return None;
+            }
+            let mut len = 0usize;
+            while len < 4096 && *ptr.add(len) != 0 {
+                len += 1;
+            }
+            let slice = std::slice::from_raw_parts(ptr, len);
+            let decoded = String::from_utf16_lossy(slice);
+            let _ = GlobalUnlock(hmem);
+            let clean = sanitize_pasted_text(&decoded);
+            if clean.is_empty() {
+                None
+            } else {
+                Some(clean)
+            }
+        })();
+        let _ = CloseClipboard();
+        result
+    }
+}
 
 pub fn copy_text(text: &str) -> bool {
     let utf16: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
@@ -42,5 +85,17 @@ pub fn copy_text(text: &str) -> bool {
         }
         let _ = CloseClipboard();
         ok
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sanitize_pasted_text;
+
+    #[test]
+    fn sanitizes_newlines_tabs_and_caps_length() {
+        assert_eq!(sanitize_pasted_text("  150\t*\r\n4  "), "150 *  4");
+        let long = "a".repeat(700);
+        assert_eq!(sanitize_pasted_text(&long).len(), 512);
     }
 }

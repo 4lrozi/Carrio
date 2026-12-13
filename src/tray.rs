@@ -1,10 +1,6 @@
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{ERROR_SUCCESS, HINSTANCE, HWND, LPARAM, POINT, WPARAM};
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Registry::{
-    RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY,
-    HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_SZ,
-};
 use windows::Win32::UI::Shell::{
     Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
 };
@@ -16,6 +12,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_NULL,
 };
 
+use crate::setup_core;
+
 pub const WM_TRAYICON: u32 = WM_APP + 1;
 pub const ID_MENU_OPEN: usize = 1001;
 pub const ID_MENU_REINDEX: usize = 1002;
@@ -25,8 +23,6 @@ pub const ID_MENU_FOLDERS: usize = 1005;
 pub const ID_MENU_UPDATE: usize = 1006;
 
 const TRAY_ICON_ID: u32 = 1;
-const RUN_SUBKEY: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
-const RUN_VALUE: PCWSTR = w!("Carrio");
 
 fn build_nid(hwnd: HWND) -> NOTIFYICONDATAW {
     let mut nid = NOTIFYICONDATAW {
@@ -137,45 +133,16 @@ pub fn show_context_menu(hwnd: HWND) {
 }
 
 pub fn is_autostart_enabled() -> bool {
-    let mut hkey = HKEY::default();
-    let status = unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, RUN_SUBKEY, 0, KEY_READ, &mut hkey) };
-    if status != ERROR_SUCCESS {
-        return false;
-    }
-
-    let exists = unsafe {
-        RegQueryValueExW(hkey, RUN_VALUE, None, None, None, None) == ERROR_SUCCESS
-    };
-    unsafe {
-        let _ = RegCloseKey(hkey);
-    }
-    exists
+    setup_core::is_autostart_enabled()
 }
 
 pub fn toggle_autostart() -> bool {
-    let currently_enabled = is_autostart_enabled();
-    let mut hkey = HKEY::default();
-    let status = unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, RUN_SUBKEY, 0, KEY_WRITE, &mut hkey) };
-    if status != ERROR_SUCCESS {
-        return currently_enabled;
-    }
-
-    let new_state = if currently_enabled {
-        let _ = unsafe { RegDeleteValueW(hkey, RUN_VALUE) };
+    if setup_core::is_autostart_enabled() {
+        setup_core::remove_startup_entry();
         false
     } else if let Ok(exe_path) = std::env::current_exe() {
-        let cmd = format!("\"{}\"", exe_path.display());
-        let utf16: Vec<u16> = cmd.encode_utf16().chain(std::iter::once(0)).collect();
-        let bytes = unsafe {
-            std::slice::from_raw_parts(utf16.as_ptr() as *const u8, utf16.len() * 2)
-        };
-        unsafe { RegSetValueExW(hkey, RUN_VALUE, 0, REG_SZ, Some(bytes)) == ERROR_SUCCESS }
+        setup_core::set_startup_entry(&exe_path).is_ok()
     } else {
         false
-    };
-
-    unsafe {
-        let _ = RegCloseKey(hkey);
     }
-    new_state
 }

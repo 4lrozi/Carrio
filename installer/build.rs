@@ -28,6 +28,7 @@ fn main() {
     println!("cargo:rerun-if-changed=../assets/carrio.ico");
     println!("cargo:rerun-if-changed=../assets/carrio.rc");
     println!("cargo:rerun-if-changed=../target/release/carrio.exe");
+    println!("cargo:rerun-if-changed=../src/setup_core.rs");
 
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());

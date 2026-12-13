@@ -21,7 +21,7 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{SHOW_WINDOW_CMD, SW_SHOWNORMAL};
 
-use crate::fuzzy;
+use crate::fuzzy::{self, PreparedQuery};
 
 const DRIVE_FIXED_TYPE: u32 = 3;
 const MAX_FILES_INDEX: usize = 100_000;
@@ -224,7 +224,7 @@ pub fn scan_all_apps() -> Vec<AppEntry> {
         }
     }
 
-    entries.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    entries.sort_by(|a, b| fuzzy::cmp_ignore_case(&a.name, &b.name));
     entries
 }
 
@@ -524,11 +524,41 @@ fn walk_files_to_tsv<W: Write>(
             if depth < max_depth {
                 walk_files_to_tsv(&path, depth + 1, max_depth, count, writer);
             }
-        } else {
+        } else if !is_noisy_file_ext(name) {
             let _ = writeln!(writer, "F\t{name}\t{full}");
             *count += 1;
         }
     }
+}
+
+pub fn is_noisy_file_ext(name: &str) -> bool {
+    let Some((_, ext)) = name.rsplit_once('.') else {
+        return false;
+    };
+    let lower = ext.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "tmp"
+            | "bak"
+            | "chk"
+            | "etl"
+            | "log"
+            | "pyc"
+            | "pyo"
+            | "o"
+            | "obj"
+            | "d"
+            | "rmeta"
+            | "rlib"
+            | "pdb"
+            | "ilk"
+            | "tlog"
+            | "idb"
+            | "swp"
+            | "swo"
+            | "part"
+            | "crdownload"
+    )
 }
 
 fn ascii_subseq_ci(q_lower: &[u8], cand: &[u8]) -> bool {
@@ -558,7 +588,21 @@ pub fn search_files_index(query: &str, max_results: usize) -> Vec<FileMatch> {
     let Ok(file) = File::open(path) else {
         return Vec::new();
     };
-    search_files_from_reader(BufReader::new(file), trimmed, max_results)
+    search_files_from_reader(BufReader::with_capacity(64 * 1024, file), trimmed, max_results)
+}
+
+fn file_match_cmp(
+    a_score: i32,
+    a_dir: bool,
+    a_name: &str,
+    b_score: i32,
+    b_dir: bool,
+    b_name: &str,
+) -> std::cmp::Ordering {
+    b_score
+        .cmp(&a_score)
+        .then_with(|| b_dir.cmp(&a_dir))
+        .then_with(|| fuzzy::cmp_ignore_case(a_name, b_name))
 }
 
 pub fn search_files_from_reader<R: BufRead>(
@@ -571,10 +615,13 @@ pub fn search_files_from_reader<R: BufRead>(
         return Vec::new();
     }
 
+    let Some(pq) = PreparedQuery::new(trimmed) else {
+        return Vec::new();
+    };
     let q_is_ascii = trimmed.is_ascii();
     let q_lower_bytes = trimmed.to_ascii_lowercase().into_bytes();
 
-    let mut matches = Vec::new();
+    let mut matches: Vec<FileMatch> = Vec::with_capacity(max_results);
     let mut line = String::with_capacity(256);
 
     loop {
@@ -595,23 +642,35 @@ pub fn search_files_from_reader<R: BufRead>(
             continue;
         }
 
-        if let Some(score) = fuzzy::score(trimmed, name) {
-            matches.push(FileMatch {
+        let Some(score) = pq.score(name) else {
+            continue;
+        };
+        let is_dir = tag == "D";
+
+        if matches.len() == max_results {
+            let last = &matches[max_results - 1];
+            if file_match_cmp(score, is_dir, name, last.score, last.is_dir, &last.name)
+                != std::cmp::Ordering::Less
+            {
+                continue;
+            }
+            matches.pop();
+        }
+
+        let pos = matches
+            .binary_search_by(|m| file_match_cmp(m.score, m.is_dir, &m.name, score, is_dir, name))
+            .unwrap_or_else(|e| e);
+        matches.insert(
+            pos,
+            FileMatch {
                 name: name.to_string(),
                 path: path.to_string(),
-                is_dir: tag == "D",
+                is_dir,
                 score,
-            });
-        }
+            },
+        );
     }
 
-    matches.sort_by(|a, b| {
-        b.score
-            .cmp(&a.score)
-            .then_with(|| b.is_dir.cmp(&a.is_dir))
-            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-    });
-    matches.truncate(max_results);
     matches
 }
 
@@ -1127,5 +1186,18 @@ F\tnotes.txt\tC:\\Users\\HP ENVY\\Documents\\notes.txt
         let dir_res = search_files_from_reader(tsv.as_bytes(), "dmo", 5);
         assert_eq!(dir_res.len(), 2);
         assert!(dir_res.iter().any(|m| m.is_dir && m.name == "DMO_GSP Old -1"));
+
+        let top_one = search_files_from_reader(tsv.as_bytes(), "dmo", 1);
+        assert_eq!(top_one.len(), 1);
+        assert_eq!(top_one[0].name, "DMO_GSP Old -1");
+    }
+
+    #[test]
+    fn noisy_file_ext_filters_temp_and_build_artifacts() {
+        assert!(is_noisy_file_ext("scratch.tmp"));
+        assert!(is_noisy_file_ext("cache.CHK"));
+        assert!(is_noisy_file_ext("debug.pdb"));
+        assert!(!is_noisy_file_ext("notes.txt"));
+        assert!(!is_noisy_file_ext("README"));
     }
 }

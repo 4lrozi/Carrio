@@ -159,8 +159,9 @@ fn http_get_bytes(url: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
     let path_w = to_u16_null(&path);
 
     unsafe {
+        let ua = to_u16_null(&format!("Carrio-Updater/{CURRENT_VERSION}"));
         let session_raw = WinHttpOpen(
-            w!("Carrio-Updater/0.1"),
+            PCWSTR(ua.as_ptr()),
             WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
             PCWSTR::null(),
             PCWSTR::null(),

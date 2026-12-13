@@ -302,6 +302,13 @@ impl IconCache {
         entry.0.map(|raw| HICON(raw as *mut core::ffi::c_void))
     }
 
+    pub fn clear_cache(&self) {
+        let (lock, _) = &*self.shared;
+        if let Ok(mut guard) = lock.lock() {
+            guard.clear_all();
+        }
+    }
+
     pub fn shutdown(&mut self) {
         let (lock, cvar) = &*self.shared;
         if let Ok(mut guard) = lock.lock() {

@@ -1,13 +1,11 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 #![allow(non_snake_case)]
 
-use std::path::{Path, PathBuf};
+#[path = "../../src/setup_core.rs"]
+mod setup_core;
 
-use windows::core::{w, Interface, PCWSTR};
-use windows::Win32::Foundation::{
-    CloseHandle, COLORREF, ERROR_SUCCESS, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT,
-    WAIT_OBJECT_0, WPARAM,
-};
+use windows::core::{w, PCWSTR};
+use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWINDOWATTRIBUTE};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePen,
@@ -19,19 +17,7 @@ use windows::Win32::Graphics::Gdi::{
     MONITORINFO, MONITOR_DEFAULTTONEAREST, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_ENDCAP_ROUND,
     PS_GEOMETRIC, PS_JOIN_ROUND, PS_SOLID, SRCCOPY, TRANSPARENT,
 };
-use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CoUninitialize, IPersistFile, CLSCTX_INPROC_SERVER,
-    COINIT_APARTMENTTHREADED,
-};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Registry::{
-    RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegDeleteValueW, RegOpenKeyExW,
-    RegQueryValueExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_DWORD,
-    REG_OPTION_NON_VOLATILE, REG_SZ,
-};
-use windows::Win32::System::Threading::{
-    OpenProcess, TerminateProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
-};
 use windows::Win32::UI::HiDpi::{
     AdjustWindowRectExForDpi, GetDpiForMonitor, GetDpiForSystem, GetDpiForWindow,
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, MDT_EFFECTIVE_DPI,
@@ -39,21 +25,18 @@ use windows::Win32::UI::HiDpi::{
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_ESCAPE, VK_RETURN,
 };
-use windows::Win32::UI::Shell::{
-    IShellLinkW, SHChangeNotify, ShellExecuteW, ShellLink, SHCNE_ASSOCCHANGED, SHCNF_IDLIST,
-};
+use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
     AdjustWindowRectEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-    DrawIconEx, FindWindowW, GetClientRect, GetCursorPos, GetMessageW, GetSystemMetrics,
-    GetWindowLongPtrW, GetWindowThreadProcessId, LoadCursorW, LoadIconW, LoadImageW, PostMessageW,
-    PostQuitMessage, RegisterClassExW, SetCursor, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-    TranslateMessage, CS_HREDRAW, CS_VREDRAW, DI_NORMAL, GWLP_USERDATA, HICON, HTCLIENT,
-    IDC_ARROW, IDC_HAND, IDI_APPLICATION, IMAGE_ICON, LR_DEFAULTCOLOR, LR_SHARED, MSG,
-    SM_CXICON, SM_CXSCREEN, SM_CXSMICON, SM_CYICON, SM_CYSCREEN, SM_CYSMICON, SWP_NOACTIVATE,
-    SWP_NOZORDER, SW_SHOW, SW_SHOWNORMAL, WM_APP, WM_CLOSE, WM_CREATE, WM_DESTROY, WM_DPICHANGED,
-    WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_NCDESTROY, WM_PAINT,
-    WM_SETCURSOR, WNDCLASSEXW, WS_CAPTION, WS_EX_APPWINDOW, WS_MINIMIZEBOX, WS_OVERLAPPED,
-    WS_SYSMENU,
+    DrawIconEx, GetClientRect, GetCursorPos, GetMessageW, GetSystemMetrics, GetWindowLongPtrW,
+    LoadCursorW, LoadIconW, LoadImageW, PostMessageW, PostQuitMessage, RegisterClassExW,
+    SetCursor, SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, CS_HREDRAW,
+    CS_VREDRAW, DI_NORMAL, GWLP_USERDATA, HICON, HTCLIENT, IDC_ARROW, IDC_HAND, IDI_APPLICATION,
+    IMAGE_ICON, LR_DEFAULTCOLOR, LR_SHARED, MSG, SM_CXICON, SM_CXSCREEN, SM_CXSMICON, SM_CYICON,
+    SM_CYSCREEN, SM_CYSMICON, SWP_NOACTIVATE, SWP_NOZORDER, SW_SHOW, SW_SHOWNORMAL, WM_APP,
+    WM_CLOSE, WM_CREATE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN,
+    WM_MOUSEMOVE, WM_NCDESTROY, WM_PAINT, WM_SETCURSOR, WNDCLASSEXW, WS_CAPTION, WS_EX_APPWINDOW,
+    WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU,
 };
 
 const PAYLOAD: &[u8] = include_bytes!("../../target/release/carrio.exe");
@@ -64,10 +47,6 @@ const WM_MOUSELEAVE: u32 = 0x02A3;
 
 const BASE_W: i32 = 480;
 const BASE_H: i32 = 336;
-
-const RUN_SUBKEY: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
-const RUN_VALUE: PCWSTR = w!("Carrio");
-const UNINSTALL_SUBKEY: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Carrio");
 
 const WINDOW_STYLE: windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE =
     windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE(
@@ -285,279 +264,13 @@ fn load_large_icon(px: i32) -> HICON {
     }
 }
 
-fn to_u16_null(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(std::iter::once(0)).collect()
-}
-
-fn install_dir() -> Result<PathBuf, String> {
-    let local = std::env::var("LOCALAPPDATA")
-        .map_err(|_| "LOCALAPPDATA environment variable is not set".to_string())?;
-    Ok(PathBuf::from(local).join("Programs").join("Carrio"))
-}
-
-fn start_menu_shortcut_path() -> Result<PathBuf, String> {
-    let appdata = std::env::var("APPDATA")
-        .map_err(|_| "APPDATA environment variable is not set".to_string())?;
-    Ok(PathBuf::from(appdata)
-        .join("Microsoft")
-        .join("Windows")
-        .join("Start Menu")
-        .join("Programs")
-        .join("Carrio.lnk"))
-}
-
-fn installed_exe_path() -> Option<PathBuf> {
-    let local = std::env::var("LOCALAPPDATA").ok()?;
-    let p = PathBuf::from(local).join("Programs").join("Carrio").join("carrio.exe");
-    if p.is_file() {
-        Some(p)
-    } else {
-        None
-    }
-}
-
-fn read_reg_sz(subkey: PCWSTR, value_name: PCWSTR) -> Option<String> {
-    let mut hkey = HKEY::default();
-    if unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, subkey, 0, KEY_READ, &mut hkey) } != ERROR_SUCCESS
-    {
-        return None;
-    }
-
-    let mut reg_type = REG_SZ;
-    let mut byte_len = 0u32;
-    let res = unsafe {
-        RegQueryValueExW(
-            hkey,
-            value_name,
-            None,
-            Some(&mut reg_type),
-            None,
-            Some(&mut byte_len),
-        )
-    };
-    if res != ERROR_SUCCESS || byte_len == 0 {
-        unsafe {
-            let _ = RegCloseKey(hkey);
-        }
-        return None;
-    }
-
-    let mut buf = vec![0u16; (byte_len as usize / 2) + 1];
-    let mut actual = (buf.len() * 2) as u32;
-    let res2 = unsafe {
-        RegQueryValueExW(
-            hkey,
-            value_name,
-            None,
-            Some(&mut reg_type),
-            Some(buf.as_mut_ptr() as *mut u8),
-            Some(&mut actual),
-        )
-    };
-    unsafe {
-        let _ = RegCloseKey(hkey);
-    }
-    if res2 != ERROR_SUCCESS {
-        return None;
-    }
-    let chars = (actual as usize / 2).min(buf.len());
-    let s = String::from_utf16_lossy(&buf[..chars]);
-    let trimmed = s.trim_end_matches('\0').trim().to_string();
-    if trimmed.is_empty() {
-        None
-    } else {
-        Some(trimmed)
-    }
-}
-
-fn read_installed_version() -> Option<String> {
-    read_reg_sz(UNINSTALL_SUBKEY, w!("DisplayVersion"))
-}
-
-fn is_autostart_enabled() -> bool {
-    read_reg_sz(RUN_SUBKEY, RUN_VALUE).is_some()
-}
-
-fn set_reg_sz(hkey: HKEY, name: PCWSTR, value: &str) -> Result<(), String> {
-    let utf16 = to_u16_null(value);
-    let bytes =
-        unsafe { std::slice::from_raw_parts(utf16.as_ptr() as *const u8, utf16.len() * 2) };
-    let status = unsafe { RegSetValueExW(hkey, name, 0, REG_SZ, Some(bytes)) };
-    if status == ERROR_SUCCESS {
-        Ok(())
-    } else {
-        Err(format!("Registry write failed (code {})", status.0))
-    }
-}
-
-fn set_reg_dword(hkey: HKEY, name: PCWSTR, value: u32) -> Result<(), String> {
-    let bytes = value.to_le_bytes();
-    let status = unsafe { RegSetValueExW(hkey, name, 0, REG_DWORD, Some(&bytes)) };
-    if status == ERROR_SUCCESS {
-        Ok(())
-    } else {
-        Err(format!("Registry DWORD write failed (code {})", status.0))
-    }
-}
-
-fn set_startup_entry(exe_path: &Path) -> Result<(), String> {
-    let mut hkey = HKEY::default();
-    let status = unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, RUN_SUBKEY, 0, KEY_WRITE, &mut hkey) };
-    if status != ERROR_SUCCESS {
-        return Err(format!("Failed to open HKCU Run key (code {})", status.0));
-    }
-    let cmd = format!("\"{}\"", exe_path.display());
-    let res = set_reg_sz(hkey, RUN_VALUE, &cmd);
-    unsafe {
-        let _ = RegCloseKey(hkey);
-    }
-    res
-}
-
-fn remove_startup_entry() {
-    let mut hkey = HKEY::default();
-    if unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, RUN_SUBKEY, 0, KEY_WRITE, &mut hkey) }
-        == ERROR_SUCCESS
-    {
-        let _ = unsafe { RegDeleteValueW(hkey, RUN_VALUE) };
-        unsafe {
-            let _ = RegCloseKey(hkey);
-        }
-    }
-}
-
-fn set_uninstall_entry(dir: &Path, exe_path: &Path) -> Result<(), String> {
-    let mut hkey = HKEY::default();
-    let status = unsafe {
-        RegCreateKeyExW(
-            HKEY_CURRENT_USER,
-            UNINSTALL_SUBKEY,
-            0,
-            PCWSTR::null(),
-            REG_OPTION_NON_VOLATILE,
-            KEY_WRITE,
-            None,
-            &mut hkey,
-            None,
-        )
-    };
-    if status != ERROR_SUCCESS {
-        return Err(format!("Failed to create Uninstall key (code {})", status.0));
-    }
-
-    let exe_str = exe_path.to_string_lossy();
-    let dir_str = dir.to_string_lossy();
-    let res = (|| {
-        set_reg_sz(hkey, w!("DisplayName"), "Carrio")?;
-        set_reg_sz(hkey, w!("DisplayVersion"), APP_VERSION)?;
-        set_reg_sz(hkey, w!("Publisher"), "Carrio")?;
-        set_reg_sz(hkey, w!("InstallLocation"), &dir_str)?;
-        set_reg_sz(hkey, w!("DisplayIcon"), &format!("{exe_str},0"))?;
-        set_reg_sz(hkey, w!("UninstallString"), &format!("\"{exe_str}\" --uninstall"))?;
-        set_reg_dword(hkey, w!("NoModify"), 1)?;
-        set_reg_dword(hkey, w!("NoRepair"), 1)?;
-        Ok(())
-    })();
-
-    unsafe {
-        let _ = RegCloseKey(hkey);
-    }
-    res
-}
-
-fn remove_uninstall_entry() {
-    unsafe {
-        let _ = RegDeleteTreeW(HKEY_CURRENT_USER, UNINSTALL_SUBKEY);
-    }
-}
-
-fn create_shortcut(lnk_path: &Path, target_exe: &Path, workdir: &Path) -> Result<(), String> {
-    if let Some(parent) = lnk_path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("Failed to create Start Menu directory: {e}"))?;
-    }
-
-    let target_w = to_u16_null(&target_exe.to_string_lossy());
-    let dir_w = to_u16_null(&workdir.to_string_lossy());
-    let desc_w = to_u16_null("Carrio — Ultra-lightweight Windows launcher (Alt + Space)");
-    let lnk_w = to_u16_null(&lnk_path.to_string_lossy());
-
-    unsafe {
-        let co_hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        let co_init = co_hr.is_ok();
-
-        let result = (|| -> Result<(), String> {
-            let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)
-                .map_err(|e| format!("CoCreateInstance(ShellLink) failed: {e}"))?;
-            link.SetPath(PCWSTR(target_w.as_ptr()))
-                .map_err(|e| format!("IShellLinkW::SetPath failed: {e}"))?;
-            link.SetWorkingDirectory(PCWSTR(dir_w.as_ptr()))
-                .map_err(|e| format!("IShellLinkW::SetWorkingDirectory failed: {e}"))?;
-            link.SetDescription(PCWSTR(desc_w.as_ptr()))
-                .map_err(|e| format!("IShellLinkW::SetDescription failed: {e}"))?;
-
-            let persist: IPersistFile = link
-                .cast()
-                .map_err(|e| format!("Query IPersistFile failed: {e}"))?;
-            persist
-                .Save(PCWSTR(lnk_w.as_ptr()), true)
-                .map_err(|e| format!("IPersistFile::Save failed: {e}"))?;
-            Ok(())
-        })();
-
-        if co_init {
-            CoUninitialize();
-        }
-        result
-    }
-}
-
-fn stop_running_carrio() {
-    unsafe {
-        for _ in 0..5 {
-            let Ok(hwnd) = FindWindowW(w!("CarrioWindowClass"), PCWSTR::null()) else {
-                break;
-            };
-            if hwnd.0.is_null() {
-                break;
-            }
-            let mut pid = 0u32;
-            let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
-            let hproc = if pid != 0 {
-                OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_TERMINATE, false, pid)
-                    .or_else(|_| OpenProcess(PROCESS_SYNCHRONIZE, false, pid))
-                    .ok()
-            } else {
-                None
-            };
-
-            let _ = PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
-
-            if let Some(proc_handle) = hproc {
-                if WaitForSingleObject(proc_handle, 3000) != WAIT_OBJECT_0 {
-                    let _ = TerminateProcess(proc_handle, 0);
-                    let _ = WaitForSingleObject(proc_handle, 1000);
-                }
-                let _ = CloseHandle(proc_handle);
-            } else {
-                for _ in 0..20 {
-                    std::thread::sleep(std::time::Duration::from_millis(100));
-                    if FindWindowW(w!("CarrioWindowClass"), PCWSTR::null()).is_err() {
-                        break;
-                    }
-                }
-            }
-        }
-    }
-}
-
 fn perform_install(autostart: bool, launch_after: bool) -> Result<String, String> {
-    let dir = install_dir()?;
+    let dir = setup_core::install_dir()?;
     let target_exe = dir.join("carrio.exe");
     let temp_exe = dir.join("carrio.exe.tmp");
-    let lnk_path = start_menu_shortcut_path()?;
+    let lnk_path = setup_core::start_menu_shortcut_path()?;
 
-    stop_running_carrio();
+    setup_core::stop_running_instance();
 
     std::fs::create_dir_all(&dir)
         .map_err(|e| format!("Failed to create {}: {e}", dir.display()))?;
@@ -590,21 +303,18 @@ fn perform_install(autostart: bool, launch_after: bool) -> Result<String, String
         return Err(err);
     }
 
-    create_shortcut(&lnk_path, &target_exe, &dir)?;
+    setup_core::create_shortcut(&lnk_path, &target_exe, &dir)?;
     if autostart {
-        set_startup_entry(&target_exe)?;
+        setup_core::set_startup_entry(&target_exe)?;
     } else {
-        remove_startup_entry();
+        setup_core::remove_startup_entry();
     }
-    set_uninstall_entry(&dir, &target_exe)?;
-
-    unsafe {
-        SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None);
-    }
+    setup_core::set_uninstall_entry(&dir, &target_exe, APP_VERSION)?;
+    setup_core::notify_shell_assoc_changed();
 
     if launch_after {
-        let exe_w = to_u16_null(&target_exe.to_string_lossy());
-        let dir_w = to_u16_null(&dir.to_string_lossy());
+        let exe_w = setup_core::to_u16_null(&target_exe.to_string_lossy());
+        let dir_w = setup_core::to_u16_null(&dir.to_string_lossy());
         let res = unsafe {
             ShellExecuteW(
                 HWND::default(),
@@ -625,12 +335,12 @@ fn perform_install(autostart: bool, launch_after: bool) -> Result<String, String
 }
 
 fn perform_uninstall() -> Result<String, String> {
-    let dir = install_dir()?;
-    let lnk_path = start_menu_shortcut_path()?;
+    let dir = setup_core::install_dir()?;
+    let lnk_path = setup_core::start_menu_shortcut_path()?;
 
-    stop_running_carrio();
-    remove_startup_entry();
-    remove_uninstall_entry();
+    setup_core::stop_running_instance();
+    setup_core::remove_startup_entry();
+    setup_core::remove_uninstall_entry();
 
     if lnk_path.exists() {
         let _ = std::fs::remove_file(&lnk_path);
@@ -639,35 +349,8 @@ fn perform_uninstall() -> Result<String, String> {
         }
     }
 
-    if dir.exists() {
-        let mut last_err = None;
-        for _ in 0..15 {
-            if !dir.exists() {
-                last_err = None;
-                break;
-            }
-            match std::fs::remove_dir_all(&dir) {
-                Ok(()) => {
-                    last_err = None;
-                    break;
-                }
-                Err(e) => {
-                    last_err = Some(e);
-                    std::thread::sleep(std::time::Duration::from_millis(150));
-                }
-            }
-        }
-        if dir.exists() {
-            return Err(match last_err {
-                Some(e) => format!("Failed to remove {}: {e}", dir.display()),
-                None => format!("Failed to remove {}", dir.display()),
-            });
-        }
-    }
-
-    unsafe {
-        SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None);
-    }
+    setup_core::remove_dir_with_retries(&dir, 15)?;
+    setup_core::notify_shell_assoc_changed();
 
     Ok("Carrio has been cleanly uninstalled.".to_string())
 }
@@ -690,9 +373,9 @@ struct SetupState {
 
 impl SetupState {
     fn refresh_install_status(&mut self) {
-        self.installed = installed_exe_path().is_some();
+        self.installed = setup_core::installed_exe_path().is_some();
         self.installed_ver = if self.installed {
-            read_installed_version()
+            setup_core::read_installed_version()
         } else {
             None
         };
@@ -1076,9 +759,9 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let d = GetDpiForWindow(hwnd);
             if d == 0 { 96 } else { d }
         };
-        let installed = installed_exe_path().is_some();
+        let installed = setup_core::installed_exe_path().is_some();
         let autostart = if installed {
-            is_autostart_enabled()
+            setup_core::is_autostart_enabled()
         } else {
             true
         };
