@@ -32,6 +32,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::Win32::UI::WindowsAndMessaging::WM_COMMAND;
 
 use crate::commands::{self, SearchResult};
+use crate::icons::{self, IconCache};
 use crate::index::{self, AppEntry};
 use crate::tray;
 use crate::updater;
@@ -41,6 +42,7 @@ const CARET_TIMER_ID: usize = 1;
 const UPDATE_STARTUP_TIMER_ID: usize = 2;
 const UPDATE_PERIODIC_TIMER_ID: usize = 3;
 const WM_INDEX_READY: u32 = WM_APP + 2;
+const WM_ICON_READY: u32 = WM_APP + 3;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
 const BASE_WIDTH: i32 = 640;
@@ -138,6 +140,7 @@ struct AppState {
     dpi: u32,
     fonts: CachedFonts,
     apps: Arc<Mutex<Vec<AppEntry>>>,
+    icons: IconCache,
 }
 
 impl AppState {
@@ -178,6 +181,8 @@ impl AppState {
         self.results = commands::build_results_with_files(&self.query, &apps, &files);
         self.selected = 0;
         self.hovered = None;
+        self.icons
+            .prefetch_for_results(&self.results, self.scale(32).max(32));
     }
 
     fn row_at_y(&self, y: i32) -> Option<usize> {
@@ -570,10 +575,15 @@ fn paint_window(hwnd: HWND, state: &AppState) {
                     let _ = DeleteObject(pill_pen);
                 }
 
+                let icon_sz = state.scale(26);
+                let icon_x = row_pad_x + state.scale(12);
+                let icon_y = top + ((bottom - top) - icon_sz) / 2;
+                icons::draw_result_icon(mem_dc, &state.icons, item, icon_x, icon_y, icon_sz, is_sel);
+
                 // Title
                 SelectObject(mem_dc, state.fonts.title);
                 SetTextColor(mem_dc, COL_TEXT_PRIMARY);
-                let content_left = row_pad_x + state.scale(14);
+                let content_left = icon_x + icon_sz + state.scale(12);
                 let content_right = w - row_pad_x - badge_w - state.scale(22);
                 let mut title_rc = RECT {
                     left: content_left,
@@ -698,6 +708,7 @@ unsafe extern "system" fn wnd_proc(
             dpi,
             fonts: CachedFonts::create(dpi),
             apps: Arc::clone(&apps),
+            icons: IconCache::new(hwnd, WM_ICON_READY),
         });
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(state) as isize);
 
@@ -770,6 +781,13 @@ unsafe extern "system" fn wnd_proc(
             if state.visible && !state.query.trim().is_empty() {
                 state.refresh_results();
                 update_window_geometry(hwnd, state, false);
+                let _ = InvalidateRect(hwnd, None, false);
+            }
+            LRESULT(0)
+        }
+
+        WM_ICON_READY => {
+            if state.visible {
                 let _ = InvalidateRect(hwnd, None, false);
             }
             LRESULT(0)
@@ -910,6 +928,7 @@ unsafe extern "system" fn wnd_proc(
             let _ = KillTimer(hwnd, UPDATE_PERIODIC_TIMER_ID);
             let _ = UnregisterHotKey(hwnd, HOTKEY_ID);
             tray::remove_tray_icon(hwnd);
+            state.icons.shutdown();
             state.fonts.destroy();
             PostQuitMessage(0);
             LRESULT(0)

@@ -4,6 +4,7 @@ mod calc;
 mod clipboard;
 mod commands;
 mod fuzzy;
+mod icons;
 mod index;
 mod install;
 mod tray;
