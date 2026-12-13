@@ -29,6 +29,7 @@ fn main() {
                 if !quiet {
                     install::show_message("Carrio Install Error", &err, true);
                 }
+                std::process::exit(1);
             }
             return;
         }
@@ -37,6 +38,7 @@ fn main() {
                 if !quiet {
                     install::show_message("Carrio Uninstall Error", &err, true);
                 }
+                std::process::exit(1);
             }
             return;
         }

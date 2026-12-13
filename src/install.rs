@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use windows::core::{w, Interface, PCWSTR};
-use windows::Win32::Foundation::{ERROR_SUCCESS, HWND, LPARAM, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, HWND, LPARAM, WAIT_OBJECT_0, WPARAM};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, IPersistFile, CLSCTX_INPROC_SERVER,
     COINIT_APARTMENTTHREADED,
@@ -10,12 +10,15 @@ use windows::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegDeleteValueW, RegOpenKeyExW, RegSetValueExW,
     HKEY, HKEY_CURRENT_USER, KEY_WRITE, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ,
 };
+use windows::Win32::System::Threading::{
+    OpenProcess, TerminateProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+};
 use windows::Win32::UI::Shell::{
     IShellLinkW, SHChangeNotify, ShellLink, SHCNE_ASSOCCHANGED, SHCNF_IDLIST,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, MessageBoxW, PostMessageW, MB_ICONERROR, MB_ICONINFORMATION, MB_OK, SW_HIDE,
-    WM_CLOSE,
+    FindWindowW, GetWindowThreadProcessId, MessageBoxW, PostMessageW, MB_ICONERROR,
+    MB_ICONINFORMATION, MB_OK, SW_HIDE, WM_CLOSE,
 };
 
 use crate::index;
@@ -112,9 +115,32 @@ pub fn show_message(title: &str, body: &str, is_error: bool) {
 
 fn stop_running_instance() {
     unsafe {
-        if let Ok(hwnd) = FindWindowW(w!("CarrioWindowClass"), PCWSTR::null()) {
-            if !hwnd.0.is_null() {
-                let _ = PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+        for _ in 0..5 {
+            let Ok(hwnd) = FindWindowW(w!("CarrioWindowClass"), PCWSTR::null()) else {
+                break;
+            };
+            if hwnd.0.is_null() {
+                break;
+            }
+            let mut pid = 0u32;
+            let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            let hproc = if pid != 0 {
+                OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_TERMINATE, false, pid)
+                    .or_else(|_| OpenProcess(PROCESS_SYNCHRONIZE, false, pid))
+                    .ok()
+            } else {
+                None
+            };
+
+            let _ = PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+
+            if let Some(proc_handle) = hproc {
+                if WaitForSingleObject(proc_handle, 3000) != WAIT_OBJECT_0 {
+                    let _ = TerminateProcess(proc_handle, 0);
+                    let _ = WaitForSingleObject(proc_handle, 1000);
+                }
+                let _ = CloseHandle(proc_handle);
+            } else {
                 for _ in 0..20 {
                     std::thread::sleep(std::time::Duration::from_millis(100));
                     if FindWindowW(w!("CarrioWindowClass"), PCWSTR::null()).is_err() {
@@ -307,8 +333,8 @@ pub fn install(quiet: bool, launch: bool, autostart: bool) -> Result<(), String>
         SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None);
     }
 
-    if launch {
-        let _ = index::launch_path(&target_exe.to_string_lossy());
+    if launch && !index::launch_path(&target_exe.to_string_lossy()) {
+        return Err(format!("Installed, but failed to launch {}", target_exe.display()));
     }
 
     if !quiet {
@@ -350,7 +376,29 @@ pub fn uninstall(quiet: bool) -> Result<(), String> {
             );
             let _ = index::shell_open("cmd.exe", Some(&args), None, SW_HIDE);
         } else {
-            let _ = std::fs::remove_dir_all(&dir);
+            let mut last_err = None;
+            for _ in 0..10 {
+                if !dir.exists() {
+                    last_err = None;
+                    break;
+                }
+                match std::fs::remove_dir_all(&dir) {
+                    Ok(()) => {
+                        last_err = None;
+                        break;
+                    }
+                    Err(e) => {
+                        last_err = Some(e);
+                        std::thread::sleep(std::time::Duration::from_millis(150));
+                    }
+                }
+            }
+            if dir.exists() {
+                if let Some(e) = last_err {
+                    return Err(format!("Failed to remove {}: {e}", dir.display()));
+                }
+                return Err(format!("Failed to remove {}", dir.display()));
+            }
         }
     }
 
